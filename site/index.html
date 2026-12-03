@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FitsInspector</title>
+<meta name="description" content="Fast subframe inspector and blink comparator for FITS & XISF astrophotography frames.">
+<link rel="icon" href="icon.png">
+<style>
+  :root {
+    --bg: #fbfbfa; --surface: #ffffff; --text: #1d1f22; --muted: #5d636b; --line: #e6e6e3;
+    --accent: #2f6f8f; --accent-weak: #e7f0f4; --warn: #b7791f; --bad: #b4443c;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111315; --surface: #181b1e; --text: #e8e9ea; --muted: #9aa1a8; --line: #2a2e33;
+            --accent: #7fb6cf; --accent-weak: #1c2a31; --warn: #e0a84a; --bad: #e07a70; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 920px; margin: 0 auto; padding: 0 20px; }
+  a { color: var(--accent); }
+  code, kbd { font: 0.9em ui-monospace, SFMono-Regular, Consolas, monospace; }
+  kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 1px 6px; background: var(--surface); }
+
+  header { display: flex; align-items: center; gap: 12px; padding-block: 18px; }
+  header img { width: 32px; height: 32px; }
+  header .name { font-weight: 600; }
+  header nav { margin-left: auto; display: flex; gap: 14px; align-items: center; font-size: 15px; }
+  header nav a { color: var(--muted); text-decoration: none; }
+  header nav a:hover { color: var(--text); }
+  .lang { border: 1px solid var(--line); background: var(--surface); color: var(--text); border-radius: 6px;
+          padding: 3px 9px; font: inherit; font-size: 13px; cursor: pointer; }
+
+  .intro { padding-block: 40px 28px; }
+  .intro h1 { font-size: clamp(28px, 6vw, 40px); line-height: 1.2; margin: 0 0 14px; font-weight: 650; letter-spacing: -0.01em; }
+  .intro p { color: var(--muted); font-size: 18px; max-width: 640px; margin: 0 0 24px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .btn { display: inline-block; padding: 10px 18px; border-radius: 8px; text-decoration: none; font-weight: 550; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: var(--bg); }
+  .btn.secondary { border: 1px solid var(--line); color: var(--text); background: var(--surface); }
+
+  section { padding-block: 36px; border-top: 1px solid var(--line); }
+  h2 { font-size: 22px; margin: 0 0 18px; font-weight: 600; }
+  h3 { font-size: 16px; margin: 0 0 6px; font-weight: 600; }
+  .lead { color: var(--muted); margin: -8px 0 20px; max-width: 680px; }
+
+  .grid { display: grid; gap: 14px; grid-template-columns: 1fr; }
+  @media (min-width: 640px) { .grid { grid-template-columns: 1fr 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+
+  .metrics { display: grid; gap: 10px; grid-template-columns: 1fr; margin: 0; padding: 0; list-style: none; }
+  @media (min-width: 640px) { .metrics { grid-template-columns: 1fr 1fr; } }
+  .metrics li { display: flex; gap: 12px; align-items: baseline; }
+  .metrics b { min-width: 7.5em; }
+  .metrics span { color: var(--muted); font-size: 15px; }
+  .flags { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-top: 20px; font-size: 15px; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+
+  ol.steps { margin: 0; padding-left: 1.3em; }
+  ol.steps li { margin-bottom: 8px; }
+  ol.steps li::marker { color: var(--muted); }
+
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  td, th { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 13px; }
+  td a { white-space: nowrap; }
+  .note { margin-top: 14px; padding: 10px 14px; border-radius: 8px; background: var(--accent-weak); font-size: 15px; }
+
+  footer { padding-block: 28px 40px; border-top: 1px solid var(--line); color: var(--muted); font-size: 14px;
+           display: flex; flex-wrap: wrap; gap: 8px 20px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <img src="icon.png" alt="">
+  <span class="name">FitsInspector</span>
+  <nav>
+    <a href="#download" data-i18n="nav.download">Download</a>
+    <a href="https://github.com/nurbs999/FitsInspector">GitHub</a>
+    <button class="lang" id="lang" type="button" aria-label="Sprache wechseln / switch language">DE</button>
+  </nav>
+</header>
+
+<div class="intro">
+  <h1 data-i18n="intro.title">Sort your subframes before you stack them.</h1>
+  <p data-i18n="intro.text">FitsInspector blinks through hundreds of FITS and XISF lights in real time, debayers color frames on the fly, measures every frame and points out the ones that stand out. Rejected frames get a <code>BAD_</code> prefix on disk — so only the good ones reach your stacking software.</p>
+  <div class="actions">
+    <a class="btn primary" href="#download" data-i18n="intro.download">Download for Windows &amp; Linux</a>
+    <a class="btn secondary" href="https://github.com/nurbs999/FitsInspector" data-i18n="intro.source">Source on GitHub</a>
+  </div>
+</div>
+
+<section>
+  <h2 data-i18n="feat.title">What it does</h2>
+  <div class="grid">
+    <div class="card"><h3 data-i18n="feat.blink.h">Instant blinking</h3>
+      <p data-i18n="feat.blink.p">Frames are preloaded on all CPU cores. Step through a whole night with the space bar, without waiting.</p></div>
+    <div class="card"><h3 data-i18n="feat.debayer.h">Real colors for OSC frames</h3>
+      <p data-i18n="feat.debayer.p">One-shot-color frames are debayered on the fly — no checkerboard mosaic, stars look like stars.</p></div>
+    <div class="card"><h3 data-i18n="feat.stf.h">One stretch per filter</h3>
+      <p data-i18n="feat.stf.p">All frames of a filter share the same auto-stretch, so clouds and gradients are compared honestly.</p></div>
+    <div class="card"><h3 data-i18n="feat.flags.h">Automatic pre-marking</h3>
+      <p data-i18n="feat.flags.p">Each frame is compared with all frames of the same filter and exposure, and flagged with the reason in plain words.</p></div>
+    <div class="card"><h3 data-i18n="feat.analyze.h">Analyze window</h3>
+      <p data-i18n="feat.analyze.p">Charts per metric across all nights, a sortable frame table and your own limit lines — in sync with the main window.</p></div>
+    <div class="card"><h3 data-i18n="feat.safe.h">Safe on disk</h3>
+      <p data-i18n="feat.safe.p">Nothing is ever deleted. Rejected files are only renamed, after you click Apply — and Undo is one click away.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2 data-i18n="met.title">Measured on every frame</h2>
+  <p class="lead" data-i18n="met.lead">Four numbers you can judge by eye, computed in the background while you blink.</p>
+  <ul class="metrics">
+    <li><b>FWHM</b><span data-i18n="met.fwhm">star size — focus drift, poor seeing</span></li>
+    <li><b data-i18n="met.stars.h">Stars</b><span data-i18n="met.stars">star count — clouds, haze</span></li>
+    <li><b data-i18n="met.elong.h">Elongation</b><span data-i18n="met.elong">common star elongation — tracking, wind</span></li>
+    <li><b data-i18n="met.sky.h">Sky background</b><span data-i18n="met.sky">sky brightness — twilight, moon</span></li>
+  </ul>
+  <div class="flags">
+    <span><i class="dot" style="background:var(--warn)"></i><span data-i18n="met.check">Check — one metric clearly off</span></span>
+    <span><i class="dot" style="background:var(--bad)"></i><span data-i18n="met.bad">Likely bad — far off, or two metrics off</span></span>
+  </div>
+</section>
+
+<section>
+  <h2 data-i18n="how.title">How it works</h2>
+  <ol class="steps">
+    <li data-i18n="how.1">Drop your imaging folder onto the window.</li>
+    <li data-i18n="how.2">Blink with <kbd>Space</kbd>, jump to the next flagged frame with <kbd>N</kbd>.</li>
+    <li data-i18n="how.3">Keep with <kbd>K</kbd>, reject with <kbd>X</kbd> — or reject all likely-bad frames at once.</li>
+    <li data-i18n="how.4">Click <b>Apply</b>: rejected files are renamed to <code>BAD_…</code>. Load the rest into PixInsight, Siril, APP or DeepSkyStacker.</li>
+  </ol>
+</section>
+
+<section id="download">
+  <h2 data-i18n="dl.title">Download</h2>
+  <div class="table-wrap">
+    <table>
+      <tr><th data-i18n="dl.system">System</th><th data-i18n="dl.file">File</th></tr>
+      <tr><td data-i18n="dl.win">Windows, modern CPU (AVX2: Intel 2013+, AMD 2015+)</td>
+          <td><a href="https://github.com/nurbs999/FitsInspector/releases/latest/download/fits-inspector-windows-x64.zip">windows-x64.zip</a></td></tr>
+      <tr><td data-i18n="dl.legacy">Windows, any 64-bit CPU</td>
+          <td><a href="https://github.com/nurbs999/FitsInspector/releases/latest/download/fits-inspector-windows-x64-legacy.zip">windows-x64-legacy.zip</a></td></tr>
+      <tr><td>Linux x86-64</td>
+          <td><a href="https://github.com/nurbs999/FitsInspector/releases/latest/download/fits-inspector-linux-x64.tar.gz">linux-x64.tar.gz</a></td></tr>
+      <tr><td>macOS</td>
+          <td><a href="https://github.com/nurbs999/FitsInspector#prerequisites" data-i18n="dl.mac">build from source</a></td></tr>
+    </table>
+  </div>
+  <p class="note" data-i18n="dl.note">If the Windows version does not start or closes right away, your CPU is older — use the <b>legacy</b> version.</p>
+  <p><a href="https://github.com/nurbs999/FitsInspector/releases" data-i18n="dl.all">All releases and release notes</a></p>
+</section>
+
+<footer>
+  <span data-i18n="foot.license">Free and open source, MIT license.</span>
+  <a href="https://github.com/nurbs999/FitsInspector">github.com/nurbs999/FitsInspector</a>
+</footer>
+
+</div>
+<script>
+// English lives in the HTML (works without JS); German comes from this table.
+const DE = {
+  "nav.download": "Download",
+  "intro.title": "Subframes sortieren, bevor sie gestackt werden.",
+  "intro.text": "FitsInspector blinkt hunderte FITS- und XISF-Lights in Echtzeit durch, debayert Farbaufnahmen direkt, vermisst jeden Frame und zeigt die auffälligen an. Verworfene Frames bekommen auf der Festplatte das Präfix <code>BAD_</code> – so landen nur die guten in deiner Stacking-Software.",
+  "intro.download": "Download für Windows &amp; Linux",
+  "intro.source": "Quellcode auf GitHub",
+  "feat.title": "Was es kann",
+  "feat.blink.h": "Blinken ohne Wartezeit",
+  "feat.blink.p": "Frames werden auf allen CPU-Kernen vorgeladen. Mit der Leertaste geht es ohne Warten durch eine ganze Nacht.",
+  "feat.debayer.h": "Echte Farben bei OSC-Frames",
+  "feat.debayer.p": "Farbkamera-Aufnahmen werden live debayert – kein Schachbrettmuster, Sterne sehen aus wie Sterne.",
+  "feat.stf.h": "Ein Stretch pro Filter",
+  "feat.stf.p": "Alle Frames eines Filters teilen sich denselben Auto-Stretch, damit Wolken und Gradienten ehrlich vergleichbar sind.",
+  "feat.flags.h": "Automatische Vormarkierung",
+  "feat.flags.p": "Jeder Frame wird mit allen Frames gleichen Filters und gleicher Belichtung verglichen und mit Begründung in Klartext markiert.",
+  "feat.analyze.h": "Analyse-Fenster",
+  "feat.analyze.p": "Diagramme je Metrik über alle Nächte, eine sortierbare Tabelle und eigene Grenzlinien – synchron mit dem Hauptfenster.",
+  "feat.safe.h": "Sicher auf der Festplatte",
+  "feat.safe.p": "Es wird nie etwas gelöscht. Verworfene Dateien werden erst nach „Anwenden“ umbenannt – und Rückgängig ist einen Klick entfernt.",
+  "met.title": "Für jeden Frame gemessen",
+  "met.lead": "Vier Werte, die man mit dem Auge nachvollziehen kann – berechnet im Hintergrund, während du blinkst.",
+  "met.fwhm": "Sterngröße – Fokusdrift, schlechtes Seeing",
+  "met.stars.h": "Sterne",
+  "met.stars": "Sternanzahl – Wolken, Dunst",
+  "met.elong.h": "Exzentrizität",
+  "met.elong": "gemeinsame Sternverformung – Nachführung, Wind",
+  "met.sky.h": "Himmelshintergrund",
+  "met.sky": "Himmelshelligkeit – Dämmerung, Mond",
+  "met.check": "Prüfen – eine Metrik deutlich abweichend",
+  "met.bad": "Vermutlich schlecht – stark abweichend oder zwei Metriken",
+  "how.title": "So funktioniert es",
+  "how.1": "Aufnahmeordner auf das Fenster ziehen.",
+  "how.2": "Mit <kbd>Leertaste</kbd> blinken, mit <kbd>N</kbd> zum nächsten markierten Frame springen.",
+  "how.3": "Mit <kbd>K</kbd> behalten, mit <kbd>X</kbd> verwerfen – oder alle vermutlich schlechten auf einmal verwerfen.",
+  "how.4": "<b>Anwenden</b> klicken: Verworfene Dateien heißen danach <code>BAD_…</code>. Den Rest in PixInsight, Siril, APP oder DeepSkyStacker laden.",
+  "dl.title": "Download",
+  "dl.system": "System",
+  "dl.file": "Datei",
+  "dl.win": "Windows, aktuelle CPU (AVX2: Intel ab 2013, AMD ab 2015)",
+  "dl.legacy": "Windows, jede 64-Bit-CPU",
+  "dl.mac": "selbst kompilieren",
+  "dl.note": "Startet die Windows-Version nicht oder schließt sich sofort, ist die CPU älter – dann die <b>Legacy</b>-Version nehmen.",
+  "dl.all": "Alle Releases und Release-Notes",
+  "foot.license": "Kostenlos und Open Source, MIT-Lizenz."
+};
+const nodes = [...document.querySelectorAll("[data-i18n]")];
+const EN = Object.fromEntries(nodes.map(n => [n.dataset.i18n, n.innerHTML]));
+const button = document.getElementById("lang");
+
+function setLang(lang) {
+  const dict = lang === "de" ? DE : EN;
+  nodes.forEach(n => { const v = dict[n.dataset.i18n]; if (v !== undefined) n.innerHTML = v; });
+  document.documentElement.lang = lang;
+  button.textContent = lang === "de" ? "EN" : "DE";
+  try { localStorage.setItem("lang", lang); } catch (e) {}
+}
+
+let saved = null;
+try { saved = localStorage.getItem("lang"); } catch (e) {}
+setLang(saved || (navigator.language.startsWith("de") ? "de" : "en"));
+button.addEventListener("click", () => setLang(document.documentElement.lang === "de" ? "en" : "de"));
+</script>
+</body>
+</html>
