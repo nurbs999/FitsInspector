@@ -1,0 +1,47 @@
+# Builds Windows + Linux binaries and attaches them to a GitHub Release.
+# Trigger: push a version tag, e.g.  git tag v0.5.2 && git push origin v0.5.2
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          # RUSTFLAGS replaces .cargo/config.toml's rustflags, so each entry states them in full.
+          - os: windows-latest
+            asset: fits-inspector-windows-x64.zip
+            # AVX2/FMA (Intel Haswell 2013+, AMD Ryzen / Excavator 2015+)
+            rustflags: "-C target-cpu=x86-64-v3 -C target-feature=+crt-static"
+          - os: windows-latest
+            asset: fits-inspector-windows-x64-legacy.zip
+            # runs on any 64-bit x86 CPU
+            rustflags: "-C target-cpu=x86-64 -C target-feature=+crt-static"
+          - os: ubuntu-22.04 # older glibc → runs on more distros
+            asset: fits-inspector-linux-x64.tar.gz
+            rustflags: "-C target-cpu=x86-64"
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev
+      - run: cargo build --release
+      - if: runner.os == 'Windows'
+        run: Compress-Archive target/release/fits-inspector.exe ${{ matrix.asset }}
+      - if: runner.os == 'Linux'
+        run: tar czf ${{ matrix.asset }} -C target/release fits-inspector
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.asset }}
+          body: |
+            ### Downloads
+            - **Windows (recommended):** `fits-inspector-windows-x64.zip` — optimized for modern CPUs (AVX2: Intel 2013+, AMD 2015+).
+            - **Windows (legacy):** `fits-inspector-windows-x64-legacy.zip` — runs on any 64-bit PC. **Use this if the version above does not start or closes immediately.**
+            - **Linux:** `fits-inspector-linux-x64.tar.gz` — x86-64.
+            - **macOS:** no prebuilt binary; please build from source (see README).

@@ -1,0 +1,11 @@
+[build]
+# 1. Maximale Geschwindigkeit auf deinem PC (AVX2 / FMA / Native SIMD) + statische C-Runtime:
+# Window build
+[target.'cfg(windows)']
+rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+crt-static"]
+
+# Linux build
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+# 2. Für Weitergabe an ältere Fremd-PCs (Standard x86-64):
+# rustflags = ["-C", "target-cpu=generic", "-C", "target-feature=+crt-static"]

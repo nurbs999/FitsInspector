@@ -1,0 +1,12 @@
+target
+*.log
+.claude
+.scratch
+docs
+demo_fits
+local_docs
+OSX_compile.md
+IMPLEMENTATION_PLAN.md
+CLAUDE.md
+CurrentImplementation.md
+SKILL.md

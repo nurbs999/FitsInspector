@@ -1,0 +1,54 @@
+[package]
+name = "fits-inspector"
+version = "0.6.0"
+edition = "2021"
+authors = ["Martin Horzela"]
+description = "High-performance FITS/XISF astronomical image viewer"
+license = "MIT"
+
+[[bin]]
+name = "fits-inspector"
+path = "src/main.rs"
+
+[lib]
+name = "fits_inspector_lib"
+path = "src/lib.rs"
+
+[dependencies]
+# UI
+eframe = { version = "0.29", default-features = true }
+egui = "0.29"
+egui_plot = "0.29"
+
+# Memory mapping & raw IO (blazing fast file reading)
+memmap2 = "0.9"
+anyhow = "1.0"
+sys-locale = "0.3"
+
+# Concurrency & Parallelism
+rayon = "1.10"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+
+# Utilities & Math
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+walkdir = "2.5"
+lru = "0.12"
+log = "0.4"
+env_logger = "0.11"
+quick-xml = "0.36"
+byteorder = "1.5"
+rfd = "0.15"
+flate2 = "1.0"
+lz4_flex = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1
