@@ -192,7 +192,7 @@ fn user_limit_replaces_auto_rule() {
 #[test]
 fn elongation_is_judged_on_a_fixed_scale() {
     // A single frame is enough, and a uniformly elongated series is flagged as a whole.
-    for (e, expected) in [(0.34, FlagLevel::None), (0.35, FlagLevel::Check), (0.48, FlagLevel::LikelyBad)] {
+    for (e, expected) in [(0.34, FlagLevel::None), (0.35, FlagLevel::Check), (0.49, FlagLevel::Check), (0.50, FlagLevel::LikelyBad)] {
         let mut single = meta("one.fits", "B", 120.0, 3.4, 2000);
         single.eccentricity = Some(e);
         let report = FlagReport::compute([&single], &UserLimits::default());

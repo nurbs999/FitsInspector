@@ -26,9 +26,9 @@ pub const MIN_GROUP_SIZE: usize = 5;
 const MIN_RELATIVE_SIGMA: f64 = 0.04;
 
 /// Fixed elongation limits (Check / Likely bad).
-/// shortcut: derived from five hand-rated frames, recalibrate once whole series have been rated.
+/// Calibrated on five hand-rated demo frames and 180 frames of NGC 7635 sorted by eye (ADR-0002).
 pub const ELONGATION_CHECK: f64 = 0.35;
-pub const ELONGATION_BAD: f64 = 0.48;
+pub const ELONGATION_BAD: f64 = 0.50;
 
 // ─── Metrics ──────────────────────────────────────────────────────────────────
 

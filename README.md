@@ -58,7 +58,7 @@ Computed statistics are cached in your user cache directory (`~/.cache/fits-insp
 ### 🚦 Automatic Pre-Marking ("don't make me think")
 - **Flags, not chores:** Every frame is compared with all frames of the same filter and exposure time (across all nights). Frames that stand out are flagged automatically, with the reason in plain words, e.g. *"stars are bloated (FWHM 42% above median)"*.
 - **Two levels:** 🟡 **Check** (one metric more than 2σ off) and 🔴 **Likely bad** (more than 3.5σ, or two metrics off). Only the bad direction counts: unusually sharp frames are never flagged. A weak star SNR alone is never more than 🟡 Check.
-- **Elongation has fixed limits:** 🟡 from 0.35 and 🔴 from 0.48, independent of the other frames. This works for a single frame, and a series with poor tracking throughout is flagged as a whole. A frame with too few stars to measure is flagged 🟡.
+- **Elongation has fixed limits:** 🟡 from 0.35 and 🔴 from 0.50, independent of the other frames. This works for a single frame, and a series with poor tracking throughout is flagged as a whole. A frame with too few stars to measure is flagged 🟡.
 - **You decide:** Flags never reject anything on their own. Press `K` (Keep) or `X` (Reject), jump to the next flagged frame with `N`, or reject all likely-bad frames with one click.
 - **Session strip:** One bar per frame across the whole night shows at a glance where the outliers are.
 - **Analyze window:** Opens in its own window (`A`): one large chart per metric with each night as a band, a draggable limit line per filter, and a sortable frame table. Selection and decisions stay in sync with the main window.
