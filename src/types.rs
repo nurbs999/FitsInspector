@@ -30,7 +30,12 @@ pub struct FrameMeta {
     pub snr: Option<f64>,
     pub star_count: Option<u32>,
     pub fwhm: Option<f64>,
+    /// Elongation shown and judged (0.1 = round … 1 = line). Chosen per series from
+    /// `eccentricity_contours` by `flagging::resolve_elongation`.
     pub eccentricity: Option<f64>,
+    /// Elongation measured at the 5 % and the 10 % brightness contour.
+    #[serde(default)]
+    pub eccentricity_contours: [Option<f64>; 2],
     pub star_trails: bool,
     pub date_obs: Option<DateTime<Utc>>,
     pub width: u32,

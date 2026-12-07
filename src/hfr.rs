@@ -5,9 +5,9 @@
 /// 2. Local background map (sigma-clipped tile medians) + true pixel noise σ (same-colour differences).
 /// 3. Stars = local maxima above local background + kσ that are neither hot pixels (too sharp)
 ///    nor extended structures (PI-like peak response test), with a minimum separation.
-/// 4. Per star: flux-weighted centroid, Half-Flux Radius, core second moments (eccentricity, orientation)
-///    and aperture SNR. Frame values: HFR/FWHM/SNR are medians over the brightest stars;
-///    elongation is the direction-aware (vector) mean eccentricity over all stars.
+/// 4. Per star: flux-weighted centroid, Half-Flux Radius and aperture SNR; frame values are medians
+///    over the brightest stars.
+/// 5. Elongation: shape of each star's 5 % contour, averaged direction-aware (vector mean) over all stars.
 use std::fs::File;
 use std::path::Path;
 use memmap2::Mmap;
@@ -30,7 +30,7 @@ const MIN_NEIGHBOR_FRACTION: f32 = 0.3;
 const PEAK_RESPONSE: f32 = 0.5;
 /// Brightest stars used for HFR / FWHM / SNR (faint stars make these noisy).
 const MAX_STARS: usize = 1000;
-/// Upper bound of stars measured for eccentricity (all detected stars, bounded for runtime).
+/// Upper bound of stars measured for elongation (all detected stars, bounded for runtime).
 const MAX_SHAPE_STARS: usize = 20_000;
 const MIN_STAR_SEPARATION: i32 = 8;
 const RADIAL_WINDOW: i32 = 7;
@@ -38,8 +38,22 @@ const RADIAL_WINDOW: i32 = 7;
 const MAX_ANALYSIS_DIM: usize = 4096;
 /// PI Moffat FWHM ≈ FWHM_PER_HFR × our HFR (2.0 for an ideal Gaussian; undersampling + binning lower it).
 const FWHM_PER_HFR: f64 = 1.27;
-/// Frame elongation (coherent eccentricity) above which stars count as trailed (b/a ≈ 0.7).
-/// NGC 281 OSC frames: round ≈ 0.1–0.2, visibly elliptical ≈ 0.35, strongly elliptical ≈ 0.5.
+/// Contour at which star shapes are measured, as a fraction of the peak.
+const SHAPE_CONTOUR: f32 = 0.05;
+/// Higher contour for series whose stars are all too faint for [`SHAPE_CONTOUR`].
+const SHAPE_CONTOUR_FAINT: f32 = 0.10;
+/// Half size of the window a contour must fit into (analysed pixels); large enough for long trails.
+const SHAPE_WINDOW: usize = 32;
+/// The contour must lie this many σ above the background.
+const SHAPE_MIN_SIGMA: f32 = 4.0;
+/// Fewer usable stars give no elongation.
+const MIN_SHAPE_STARS: usize = 10;
+/// Shapes are measured as if blurred by σ = 2 raw sensor pixels: on tiny stars an elongation of
+/// about a pixel is invisible, although their plain eccentricity is high.
+const SHAPE_BLUR_PX: f64 = 2.0;
+/// Scale minimum: perfectly round within measuring accuracy.
+const ROUND_ELONGATION: f64 = 0.1;
+/// Frame elongation above which stars count as trailed.
 const STAR_TRAIL_ELONGATION: f64 = 0.7;
 /// Scales our SNR.
 const SNR_SCALE: f64 = 2.367e-3;
@@ -50,15 +64,16 @@ pub struct StarQuality {
     pub hfr: Option<f64>,
     pub fwhm: Option<f64>,
     pub star_count: Option<u32>,
+    /// Frame elongation (0.1 = round … 1 = line) at the 5 % contour.
     pub eccentricity: Option<f64>,
+    /// The same at the 10 % contour (see `flagging::resolve_elongation`).
+    pub eccentricity_faint: Option<f64>,
     pub snr: Option<f64>,
     pub star_trails: bool,
 }
 
 struct StarMetrics {
     hfr: f64,
-    eccentricity: f64,
-    theta: f64,
     snr: f64,
 }
 
@@ -75,17 +90,19 @@ pub fn analyze_star_quality_scaled(
     full_width: u32,
     full_height: u32,
 ) -> StarQuality {
-    analyze_with_threshold(plane, sub_width, sub_height, full_width, full_height, SIGMA_THRESHOLD_MONO)
+    analyze(plane, sub_width, sub_height, full_width, full_height, false)
 }
 
-fn analyze_with_threshold(
+/// `binned_bayer`: the plane is a 2×2-binned Bayer mosaic.
+fn analyze(
     plane: &[f32],
     sub_width: u32,
     sub_height: u32,
     full_width: u32,
     full_height: u32,
-    sigma_threshold: f32,
+    binned_bayer: bool,
 ) -> StarQuality {
+    let (sigma_threshold, px_scale) = if binned_bayer { (SIGMA_THRESHOLD_BAYER, 2.0) } else { (SIGMA_THRESHOLD_MONO, 1.0) };
     let w = sub_width as usize;
     let h = sub_height as usize;
     if w < 16 || h < 16 || plane.len() < w * h {
@@ -208,6 +225,7 @@ fn analyze_with_threshold(
             fwhm: None,
             star_count: Some(0),
             eccentricity: None,
+            eccentricity_faint: None,
             snr: Some(0.0),
             star_trails: false,
         };
@@ -221,46 +239,50 @@ fn analyze_with_threshold(
     // Sort by peak brightness descending
     star_peaks.sort_unstable_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Peaks are sorted brightest first, so star_metrics[..MAX_STARS] are the brightest measured stars.
-    let mut star_metrics: Vec<StarMetrics> = Vec::with_capacity(star_peaks.len().min(MAX_SHAPE_STARS));
+    let blur_var = (SHAPE_BLUR_PX / px_scale).powi(2);
+    let elongation_at = |fraction: f32| {
+        let shapes = star_peaks
+            .iter()
+            .take(MAX_SHAPE_STARS)
+            .filter_map(|&(x, y, _)| star_shape(plane, w, (x, y), bg_map.at(x, y), sigma_noise, fraction, blur_var))
+            .collect();
+        frame_elongation(shapes)
+    };
+    let eccentricity = elongation_at(SHAPE_CONTOUR);
+    let eccentricity_faint = elongation_at(SHAPE_CONTOUR_FAINT);
 
-    for &(cx_int, cy_int, _) in star_peaks.iter().take(MAX_SHAPE_STARS) {
+    // Peaks are sorted brightest first, so these are the brightest measurable stars.
+    let mut bright: Vec<StarMetrics> = Vec::with_capacity(star_peaks.len().min(MAX_STARS));
+
+    for &(cx_int, cy_int, _) in &star_peaks {
+        if bright.len() == MAX_STARS {
+            break;
+        }
         let local_bg = bg_map.at(cx_int, cy_int);
         if let Some(m) = compute_single_star_metrics(plane, w, cx_int, cy_int, local_bg, sigma_noise) {
             if m.hfr >= 0.5 && m.hfr <= (RADIAL_WINDOW as f64) * 1.5 {
-                star_metrics.push(m);
+                bright.push(m);
             }
         }
     }
 
-    if star_metrics.is_empty() {
+    if bright.is_empty() {
         return StarQuality {
             hfr: None,
             fwhm: None,
             star_count: Some(estimated_star_count),
-            eccentricity: None,
+            eccentricity,
+            eccentricity_faint,
             snr: Some(0.0),
             star_trails: false,
         };
     }
-
-    let bright = &star_metrics[..star_metrics.len().min(MAX_STARS)];
 
     // Median HFR of the brightest stars
     let mut hfrs: Vec<f64> = bright.iter().map(|m| m.hfr).collect();
     hfrs.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let median_hfr = hfrs[hfrs.len() / 2];
     let fwhm = median_hfr * FWHM_PER_HFR;
-
-    // Elongation = vector mean of all star shapes (e² along 2θ), reported as an eccentricity.
-    // Random per-star shapes (pixel sampling of sharp stars, noise) cancel out; only a common
-    // elongation (tracking, wind) remains — which is what the eye sees when blinking frames.
-    let (sum_cos, sum_sin) = star_metrics.iter().fold((0.0f64, 0.0f64), |(c, s), m| {
-        let e2 = m.eccentricity * m.eccentricity;
-        (c + e2 * (2.0 * m.theta).cos(), s + e2 * (2.0 * m.theta).sin())
-    });
-    let n = star_metrics.len() as f64;
-    let elongation = (sum_cos / n).hypot(sum_sin / n).sqrt().min(0.99);
 
     // Nebula-immune Frame Star SNR:
     // Combines the median local-background-subtracted aperture SNR of detected stars with
@@ -277,13 +299,14 @@ fn analyze_with_threshold(
     };
     let frame_snr = median_star_snr * star_count_factor * 0.25 * SNR_SCALE;
 
-    let star_trails = elongation > STAR_TRAIL_ELONGATION;
+    let star_trails = eccentricity.is_some_and(|e| e > STAR_TRAIL_ELONGATION);
 
     StarQuality {
         hfr: Some(median_hfr),
         fwhm: Some(fwhm),
         star_count: Some(estimated_star_count),
-        eccentricity: Some(elongation),
+        eccentricity,
+        eccentricity_faint,
         snr: Some(frame_snr),
         star_trails,
     }
@@ -295,7 +318,7 @@ pub fn estimate_hfr(plane: &[f32], width: u32, height: u32) -> Option<f64> {
     analyze_star_quality(plane, width, height).hfr
 }
 
-/// Compute subpixel centroid, Half-Flux Radius, second-moment eccentricity, and nebula-immune local aperture SNR around a detected star peak.
+/// Compute subpixel centroid, Half-Flux Radius and nebula-immune local aperture SNR around a detected star peak.
 fn compute_single_star_metrics(
     plane: &[f32],
     w: usize,
@@ -350,9 +373,8 @@ fn compute_single_star_metrics(
     let cx = sum_x / sum_flux;
     let cy = sum_y / sum_flux;
 
-    // Second pass: accumulate background-subtracted radial flux profile & second central moments
-    // (r, flux, dx, dy) per pixel of the window
-    let mut radial_samples: Vec<(f64, f64, f64, f64)> = Vec::with_capacity((2 * RADIAL_WINDOW + 1).pow(2) as usize);
+    // Second pass: background-subtracted radial flux profile, (r, flux) per pixel of the window
+    let mut radial_samples: Vec<(f64, f64)> = Vec::with_capacity((2 * RADIAL_WINDOW + 1).pow(2) as usize);
     let mut total_flux = 0.0f64;
     let mut aperture_net_flux = 0.0f64;
     let mut aperture_npix = 0usize;
@@ -367,7 +389,7 @@ fn compute_single_star_metrics(
             let rx = px as f64 - cx;
             let ry = py as f64 - cy;
             let r = (rx.powi(2) + ry.powi(2)).sqrt();
-            radial_samples.push((r, f, rx, ry));
+            radial_samples.push((r, f));
             total_flux += f;
 
             if r <= 4.5 {
@@ -390,7 +412,7 @@ fn compute_single_star_metrics(
     let mut cumulative = 0.0f64;
     let mut hfr = RADIAL_WINDOW as f64;
 
-    for &(r, f, _, _) in &radial_samples {
+    for &(r, f) in &radial_samples {
         cumulative += f;
         if cumulative >= half_flux {
             hfr = r;
@@ -398,41 +420,108 @@ fn compute_single_star_metrics(
         }
     }
 
-    // Moments-based eccentricity and orientation, restricted to the star core: the outer window
-    // is mostly background noise, which makes every star look rounder than it is.
-    let core_r = (1.5 * hfr).max(2.0);
-    let (mut m_sum, mut m_xx, mut m_yy, mut m_xy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
-    for &(_, f, rx, ry) in radial_samples.iter().take_while(|s| s.0 <= core_r) {
-        m_sum += f;
-        m_xx += f * rx * rx;
-        m_yy += f * ry * ry;
-        m_xy += f * rx * ry;
-    }
-    if m_sum <= 1e-9 {
+    Some(StarMetrics { hfr, snr })
+}
+
+/// Shape of one star: elongation e² and direction, as the vector (e²·cos 2θ, e²·sin 2θ).
+struct StarShape {
+    e2_cos: f64,
+    e2_sin: f64,
+    /// More than one brightness peak: a close double star, or a trailed / jumped star.
+    multi_peak: bool,
+}
+
+/// Measures the connected area around a peak that is brighter than `fraction` of the peak.
+/// Low contours include the faint tails that tracking errors leave around a round core.
+/// `None` if the contour drowns in noise or does not close inside the window.
+fn star_shape(
+    plane: &[f32],
+    w: usize,
+    peak: (usize, usize),
+    background: f32,
+    sigma_noise: f32,
+    fraction: f32,
+    blur_var: f64,
+) -> Option<StarShape> {
+    const R: usize = SHAPE_WINDOW;
+    const SIDE: usize = 2 * R + 1;
+    let h = plane.len() / w;
+    let (px, py) = peak;
+    let level = fraction * (plane[py * w + px] - background);
+    if level < SHAPE_MIN_SIGMA * sigma_noise {
         return None;
     }
-    m_xx /= m_sum;
-    m_yy /= m_sum;
-    m_xy /= m_sum;
 
-    let delta = ((m_xx - m_yy).powi(2) + 4.0 * m_xy.powi(2)).sqrt();
-    let lambda1 = (m_xx + m_yy + delta) * 0.5;
-    let lambda2 = (m_xx + m_yy - delta) * 0.5;
+    // Flood fill from the peak; (dx, dy) are window coordinates with the peak at (R, R).
+    let mut seen = [false; SIDE * SIDE];
+    seen[R * SIDE + R] = true;
+    let mut stack = vec![(R, R)];
+    let mut count = 0usize;
+    let mut multi_peak = false;
+    let (mut s, mut sx, mut sy, mut sxx, mut syy, mut sxy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    while let Some((dx, dy)) = stack.pop() {
+        let (x, y) = ((px + dx).wrapping_sub(R), (py + dy).wrapping_sub(R));
+        if dx == 0 || dy == 0 || dx == SIDE - 1 || dy == SIDE - 1 || x == 0 || y == 0 || x >= w - 1 || y >= h - 1 {
+            return None; // contour leaves the window or the image
+        }
+        let i = y * w + x;
+        let excess = plane[i] - background;
+        count += 1;
 
-    let eccentricity = if lambda1 > 1e-6 && lambda2 >= 0.0 {
-        (1.0 - (lambda2 / lambda1)).max(0.0).min(1.0).sqrt()
-    } else {
-        0.0
-    };
+        // Weight 0 → 1 between one and two times the contour level: nearly flat, so the bright core
+        // does not hide the tails, but without the pixel steps of a hard edge.
+        let f = ((excess - level) / level).min(1.0) as f64;
+        let (fx, fy) = (dx as f64 - R as f64, dy as f64 - R as f64);
+        s += f;
+        sx += f * fx;
+        sy += f * fy;
+        sxx += f * fx * fx;
+        syy += f * fy * fy;
+        sxy += f * fx * fy;
 
-    let theta = 0.5 * (2.0 * m_xy).atan2(m_xx - m_yy);
+        if !multi_peak && (dx.abs_diff(R) > 1 || dy.abs_diff(R) > 1) && excess > level + 5.0 * sigma_noise {
+            multi_peak = [i - w - 1, i - w, i - w + 1, i - 1, i + 1, i + w - 1, i + w, i + w + 1]
+                .iter()
+                .all(|&n| plane[i] >= plane[n]);
+        }
 
-    Some(StarMetrics {
-        hfr,
-        eccentricity,
-        theta,
-        snr,
-    })
+        for (nx, ny) in [(dx - 1, dy), (dx + 1, dy), (dx, dy - 1), (dx, dy + 1)] {
+            let n = (py + ny - R) * w + (px + nx - R);
+            if !seen[ny * SIDE + nx] && plane[n] - background > level {
+                seen[ny * SIDE + nx] = true;
+                stack.push((nx, ny));
+            }
+        }
+    }
+    if count < 5 || s <= 0.0 {
+        return None;
+    }
+
+    let (mx, my) = (sx / s, sy / s);
+    let vxx = sxx / s - mx * mx + blur_var;
+    let vyy = syy / s - my * my + blur_var;
+    let vxy = sxy / s - mx * my;
+    // e² = 1 − λ₂/λ₁ = Δ/λ₁, and (vxx − vyy, 2·vxy) = Δ·(cos 2θ, sin 2θ).
+    let lambda1 = 0.5 * (vxx + vyy + (vxx - vyy).hypot(2.0 * vxy));
+    Some(StarShape { e2_cos: (vxx - vyy) / lambda1, e2_sin: 2.0 * vxy / lambda1, multi_peak })
+}
+
+/// Frame elongation = length of the mean shape vector, reported like an eccentricity.
+/// Random per-star shapes (pixel sampling of sharp stars, noise) cancel out; only a common
+/// elongation (tracking, wind) remains — which is what the eye sees when blinking frames.
+/// `None` with fewer than [`MIN_SHAPE_STARS`] usable stars.
+fn frame_elongation(mut shapes: Vec<StarShape>) -> Option<f64> {
+    // A few multi-peaked stars are close doubles; if most are, the whole frame is trailed.
+    let singles = shapes.iter().filter(|s| !s.multi_peak).count();
+    if singles >= MIN_SHAPE_STARS && singles * 2 > shapes.len() {
+        shapes.retain(|s| !s.multi_peak);
+    }
+    if shapes.len() < MIN_SHAPE_STARS {
+        return None;
+    }
+    let n = shapes.len() as f64;
+    let (c, s) = shapes.iter().fold((0.0, 0.0), |(c, s), m| (c + m.e2_cos, s + m.e2_sin));
+    Some((c / n).hypot(s / n).sqrt().clamp(ROUND_ELONGATION, 0.99))
 }
 
 #[inline(always)]
@@ -650,8 +739,8 @@ pub fn analyze_plane(plane: &[f32], w: usize, h: usize, full_w: usize, full_h: u
             binned[y * bw + x] = 0.25 * (r0[2 * x] + r0[2 * x + 1] + r1[2 * x] + r1[2 * x + 1]);
         }
     }
-    let mut sq = analyze_with_threshold(
-        &binned, bw as u32, bh as u32, (full_w / 2) as u32, (full_h / 2) as u32, SIGMA_THRESHOLD_BAYER,
+    let mut sq = analyze(
+        &binned, bw as u32, bh as u32, (full_w / 2) as u32, (full_h / 2) as u32, true,
     );
     // Back to raw sensor pixels.
     sq.hfr = sq.hfr.map(|v| v * 2.0);

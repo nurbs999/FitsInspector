@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::{FrameMeta, BAD_PREFIX};
 
 /// Bump whenever an analysis algorithm changes, so stale results are recomputed.
-const CACHE_VERSION: u32 = 5;
+const CACHE_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {

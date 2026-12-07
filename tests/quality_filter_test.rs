@@ -17,6 +17,13 @@ fn synth_star_field(width: usize, height: usize, sigma_major: f32, sigma_minor: 
         (200, 100),
         (80, 160),
         (170, 190),
+        (225, 40),
+        (40, 100),
+        (130, 120),
+        (40, 215),
+        (120, 225),
+        (220, 225),
+        (160, 30),
     ];
 
     for (i, &(cx, cy)) in positions.iter().enumerate() {
@@ -51,7 +58,7 @@ fn test_round_vs_trailed_stars_eccentricity() {
     let round_img = synth_elongated_star_field(w, h, 1.6, 1.6);
     let round_quality = analyze_star_quality(&round_img, w as u32, h as u32);
     let round_ecc = round_quality.eccentricity.expect("Round stars should have eccentricity");
-    assert!(round_ecc < 0.40, "Round stars should have low eccentricity, got {}", round_ecc);
+    assert!(round_ecc < 0.11, "Round stars should sit at the scale minimum, got {}", round_ecc);
     assert!(!round_quality.star_trails, "Round stars should not flag star trails");
 
     // 2. Trailed stars: sigma_x = 4.5, sigma_y = 1.0 (streak)
@@ -68,8 +75,53 @@ fn elongation_ignores_randomly_oriented_star_shapes() {
     let aligned = analyze_star_quality(&synth_star_field(w, h, 2.2, 1.4, false), w as u32, h as u32);
     let mixed = analyze_star_quality(&synth_star_field(w, h, 2.2, 1.4, true), w as u32, h as u32);
     let (a, m) = (aligned.eccentricity.unwrap(), mixed.eccentricity.unwrap());
-    assert!(a > 0.6, "aligned elliptical stars should read as elongated, got {}", a);
+    assert!(a > 0.48, "aligned elliptical stars should read as elongated, got {}", a);
     assert!(m < a * 0.6, "per-star shapes without a common direction should mostly cancel, got {} vs aligned {}", m, a);
+}
+
+#[test]
+fn long_trails_and_faint_tails_are_measured() {
+    let (w, h) = (256usize, 256usize);
+    // 5 % contour about 44 px long.
+    let long = analyze_star_quality(&synth_star_field(w, h, 9.0, 1.6, false), w as u32, h as u32);
+    assert!(long.eccentricity.unwrap() > 0.85, "{:?}", long.eccentricity);
+
+    // Round core plus a 10 % tail 6 px to the side (mount jump): the bright core must not hide it.
+    let round = synth_star_field(w, h, 1.8, 1.8, false);
+    let tail: Vec<f32> = (0..w * h).map(|i| round[i] + if i % w >= 6 { 0.1 * (round[i - 6] - 0.02) } else { 0.0 }).collect();
+    let tail = analyze_star_quality(&tail, w as u32, h as u32);
+    assert!(tail.eccentricity.unwrap() > 0.48, "{:?}", tail.eccentricity);
+}
+
+#[test]
+fn too_few_stars_give_no_elongation() {
+    let (w, h) = (256usize, 256usize);
+    let img = synth_star_field(w, h, 1.6, 1.6, false);
+    let half = analyze_star_quality(&img[..w * 110], w as u32, 110);
+    assert!(half.star_count.unwrap() > 0 && half.eccentricity.is_none());
+}
+
+/// Hand-rated demo frames must land in the matching zone of the fixed elongation scale.
+#[test]
+fn demo_frames_match_their_visual_rating() {
+    use fits_inspector_lib::flagging::{ELONGATION_BAD, ELONGATION_CHECK};
+    for (name, lo, hi) in [
+        ("0006_1.97_OSC.fits", 0.0, ELONGATION_CHECK),
+        ("0002_2.36_MONO.fits", ELONGATION_CHECK, ELONGATION_BAD),
+        ("0002_2.41_MONO.fits", ELONGATION_CHECK, ELONGATION_BAD),
+        ("4.88_120.00s_0095.fits", ELONGATION_BAD, 1.0),
+        ("4.36_300.00s_0027.fits", ELONGATION_BAD, 1.0),
+    ] {
+        let path = PathBuf::from("demo_fits").join(name);
+        if !path.exists() {
+            continue;
+        }
+        let started = std::time::Instant::now();
+        let sq = fits_inspector_lib::hfr::analyze_star_quality_from_path(&path).unwrap();
+        println!("{}: {:?} in {:?}", name, sq, started.elapsed());
+        let e = sq.eccentricity.unwrap();
+        assert!((lo..hi).contains(&e), "{}: {} not in {}..{}", name, e, lo, hi);
+    }
 }
 
 #[test]

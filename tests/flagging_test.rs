@@ -1,6 +1,6 @@
 use chrono::{Duration, TimeZone, Utc};
 use fits_inspector_lib::flagging::{
-    baseline_key, FlagLevel, FlagReport, Metric, UserLimits, CHECK_SIGMA, MIN_GROUP_SIZE,
+    baseline_key, resolve_elongation, FlagLevel, FlagReport, Metric, UserLimits, CHECK_SIGMA, MIN_GROUP_SIZE,
 };
 use fits_inspector_lib::types::{BayerPattern, FileType, FrameMeta};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,8 @@ fn meta(name: &str, filter: &str, exposure: f64, fwhm: f64, stars: u32) -> Frame
         snr: Some(0.18),
         star_count: Some(stars),
         fwhm: Some(fwhm),
-        eccentricity: Some(0.45),
+        eccentricity: Some(0.2),
+        eccentricity_contours: [Some(0.2), Some(0.2)],
         star_trails: false,
         date_obs: None,
         width: 100,
@@ -186,6 +187,65 @@ fn user_limit_replaces_auto_rule() {
     other.push(meta("R_soft.fits", "R", 120.0, 3.6, 2000));
     let report = FlagReport::compute(&other, &limits);
     assert_ne!(level(&report, "R_soft.fits"), FlagLevel::LikelyBad);
+}
+
+#[test]
+fn elongation_is_judged_on_a_fixed_scale() {
+    // A single frame is enough, and a uniformly elongated series is flagged as a whole.
+    for (e, expected) in [(0.34, FlagLevel::None), (0.35, FlagLevel::Check), (0.48, FlagLevel::LikelyBad)] {
+        let mut single = meta("one.fits", "B", 120.0, 3.4, 2000);
+        single.eccentricity = Some(e);
+        let report = FlagReport::compute([&single], &UserLimits::default());
+        assert_eq!(level(&report, "one.fits"), expected, "elongation {}", e);
+
+        let mut set = normal_set("B", "B", 120.0);
+        set.iter_mut().for_each(|m| m.eccentricity = Some(e));
+        let report = FlagReport::compute(&set, &UserLimits::default());
+        assert!(set.iter().all(|m| report.level(&m.path) == expected), "series with elongation {}", e);
+    }
+
+    // An outlier below the limit is fine; a user limit still wins.
+    let mut set = normal_set("B", "B", 120.0);
+    set[0].eccentricity = Some(0.33);
+    set[1].eccentricity = Some(0.6);
+    let mut limits = UserLimits::default();
+    limits.set("B", Metric::Eccentricity, 0.7);
+    assert_eq!(FlagReport::compute(&set, &UserLimits::default()).level(&set[0].path), FlagLevel::None);
+    assert_eq!(FlagReport::compute(&set, &limits).level(&set[1].path), FlagLevel::None);
+}
+
+#[test]
+fn faint_contour_is_used_only_for_a_whole_series() {
+    let resolve = |contours: &[[Option<f64>; 2]]| {
+        let mut metas: std::collections::HashMap<PathBuf, FrameMeta> = contours
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let mut m = meta(&format!("{}.fits", i), "B", 120.0, 3.4, 2000);
+                m.eccentricity_contours = *c;
+                (m.path.clone(), m)
+            })
+            .collect();
+        // A normal series of another filter must not influence the decision.
+        let other = meta("R.fits", "R", 120.0, 3.4, 2000);
+        metas.insert(other.path.clone(), other);
+        resolve_elongation(&mut metas);
+        metas
+    };
+
+    // One frame is measurable at 5 %: the other one gets no value and is flagged.
+    let mixed = resolve(&[[Some(0.3), Some(0.2)], [None, Some(0.25)]]);
+    assert_eq!(mixed[Path::new("0.fits")].eccentricity, Some(0.3));
+    assert_eq!(mixed[Path::new("1.fits")].eccentricity, None);
+    let report = FlagReport::compute(mixed.values(), &UserLimits::default());
+    assert_eq!(level(&report, "0.fits"), FlagLevel::None);
+    assert_eq!(level(&report, "1.fits"), FlagLevel::Check);
+    assert_eq!(report.flag(Path::new("1.fits")).deviations[0].value, None);
+
+    // No frame is measurable at 5 %: the whole series uses 10 %.
+    let faint = resolve(&[[None, Some(0.2)], [None, Some(0.25)]]);
+    assert_eq!(faint[Path::new("0.fits")].eccentricity, Some(0.2));
+    assert_eq!(faint[Path::new("1.fits")].eccentricity, Some(0.25));
 }
 
 #[test]

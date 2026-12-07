@@ -3,7 +3,7 @@ use crate::{i18n::t, tf};
 use egui::{pos2, vec2, Align2, Rect, Rounding, Sense, Stroke, Ui};
 
 use crate::decisions::Decision;
-use crate::flagging::{FlagLevel, Metric, MIN_GROUP_SIZE};
+use crate::flagging::{FlagLevel, Metric, ELONGATION_BAD, ELONGATION_CHECK, MIN_GROUP_SIZE};
 use crate::state::{format_exposure, AppState};
 use crate::types::{filter_display_name, normalize_filter_name};
 use crate::ui::theme::{regular, semibold, Palette};
@@ -52,7 +52,7 @@ pub fn show(ui: &mut Ui, p: &Palette, state: &AppState) {
         }
         _ if group_size < MIN_GROUP_SIZE => {
             let detail = tf!(
-                "Flags need at least {} {} frames with the same exposure; this folder has {}. Judge this one by eye.",
+                "Apart from the elongation, flags need at least {} {} frames with the same exposure; this folder has {}. Judge this one by eye.",
                 MIN_GROUP_SIZE, filter, group_size
             );
             verdict_box(ui, p, p.text3, p.surface2, t("Not enough frames to compare"), &detail);
@@ -172,22 +172,40 @@ fn metric_row(ui: &mut Ui, p: &Palette, state: &AppState, path: &std::path::Path
     // Bar: normal range (green band) and this frame (tick).
     let bar = Rect::from_min_size(pos2(rect.min.x, rect.min.y + 32.0), vec2(width, 6.0));
     painter.rect_filled(bar, Rounding::same(3.0), p.line);
-    if let (Some(v), Some(b)) = (value, baseline.filter(|b| b.count >= MIN_GROUP_SIZE)) {
+    let draw_tick = |tx: f32| {
+        let tick = Rect::from_center_size(pos2(tx, bar.center().y), vec2(3.0, 14.0));
+        if value_color != p.text {
+            painter.rect_filled(tick.expand(2.0), Rounding::same(3.0), value_color.gamma_multiply(0.3));
+        }
+        painter.rect_filled(tick, Rounding::same(1.5), value_color);
+    };
+    if metric == Metric::Eccentricity {
+        // Fixed scale 0.1 (round) … 1 (line) with good / check / bad zones; a user limit replaces both limits.
+        let filter_key = normalize_filter_name(meta.filter.as_deref());
+        let (check, bad) = state.user_limits.get(&filter_key, metric).map_or((ELONGATION_CHECK, ELONGATION_BAD), |l| (l, l));
+        let to_x = |x: f64| bar.min.x + ((x - 0.1) / 0.9).clamp(0.0, 1.0) as f32 * bar.width();
+        for (lo, hi, color) in [(0.1, check, p.good), (check, bad, p.warn), (bad, 1.0, p.bad)] {
+            let zone = Rect::from_min_max(pos2(to_x(lo), bar.min.y), pos2(to_x(hi), bar.max.y));
+            painter.rect_filled(zone, Rounding::ZERO, color.gamma_multiply(if p.dark { 0.35 } else { 0.3 }));
+        }
+        if let Some(v) = value {
+            draw_tick(to_x(v));
+        }
+    } else if let (Some(v), Some(b)) = (value, baseline.filter(|b| b.count >= MIN_GROUP_SIZE)) {
         let (lo, hi) = b.normal_range();
         let span_lo = lo.min(v) - (hi - lo) * 0.25;
         let span_hi = hi.max(v) + (hi - lo) * 0.25;
         let to_x = |x: f64| bar.min.x + ((x - span_lo) / (span_hi - span_lo)).clamp(0.0, 1.0) as f32 * bar.width();
         let zone = Rect::from_min_max(pos2(to_x(lo), bar.min.y), pos2(to_x(hi), bar.max.y));
         painter.rect_filled(zone, Rounding::same(3.0), p.good.gamma_multiply(if p.dark { 0.35 } else { 0.3 }));
-        let tx = to_x(v);
-        let tick = Rect::from_center_size(pos2(tx, bar.center().y), vec2(3.0, 14.0));
-        if value_color != p.text {
-            painter.rect_filled(tick.expand(2.0), Rounding::same(3.0), value_color.gamma_multiply(0.3));
-        }
-        painter.rect_filled(tick, Rounding::same(1.5), value_color);
+        draw_tick(to_x(v));
     }
     if let Some(d) = deviation {
-        let text = if d.by_user_limit {
+        let text = if d.value.is_none() {
+            t("too few stars").to_string()
+        } else if metric == Metric::Eccentricity && !d.by_user_limit {
+            tf!("limit {}", metric.format(d.fixed_limit()))
+        } else if d.by_user_limit {
             tf!("beyond your limit · median {}", metric.format(d.median))
         } else {
             let pct = d.percent();

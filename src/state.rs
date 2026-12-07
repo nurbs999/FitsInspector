@@ -8,7 +8,7 @@ use chrono::{DateTime, Datelike, Duration, Local, Utc};
 use crate::decisions::{
     disk_decision, execute_renames, undo_renames, ApplyOutcome, Decision, Decisions, Rename,
 };
-use crate::flagging::{FlagLevel, FlagReport, UserLimits};
+use crate::flagging::{resolve_elongation, FlagLevel, FlagReport, UserLimits};
 use crate::stretch::FilterStfRegistry;
 use crate::types::{filter_sort_rank, normalize_filter_name, AppSettings, FrameMeta};
 
@@ -150,6 +150,7 @@ impl AppState {
         }
         self.derived_dirty = false;
         self.compute_sessions();
+        resolve_elongation(&mut self.meta_map);
         self.flags = FlagReport::compute(self.meta_map.values(), &self.user_limits);
         self.compute_groups();
     }

@@ -88,14 +88,6 @@ pub fn read_meta(path: &Path) -> Result<FrameMeta> {
         "N_STARS", "STARCOUNT", "STAR-COUNT", "NSTARS", "STARS",
         "NSTAR", "STAR_NUM", "STARS_N",
     ]).map(|v| v.round().max(0.0) as u32);
-    let eccentricity = get_f64(&["ECCENT", "ECCENTR", "ROUNDNES", "ASPECT"]).map(|v| {
-        if v <= 1.0 && v > 0.0 && cards.contains_key("ROUNDNES") {
-            (1.0 - v * v).max(0.0).sqrt()
-        } else {
-            v.clamp(0.0, 1.0)
-        }
-    });
-    let star_trails = eccentricity.map(|e| e > 0.70).unwrap_or(false);
     let object = get_str("OBJECT");
     let instrument = get_str("INSTRUME").or_else(|| get_str("INSTRUMENT"));
 
@@ -123,8 +115,10 @@ pub fn read_meta(path: &Path) -> Result<FrameMeta> {
         snr: None,
         star_count,
         fwhm,
-        eccentricity,
-        star_trails,
+        // Always measured from the pixels: other programs define it differently, and it is judged on a fixed scale.
+        eccentricity: None,
+        eccentricity_contours: [None; 2],
+        star_trails: false,
         date_obs,
         width: naxis1,
         height: naxis2,

@@ -125,7 +125,7 @@ fn stats_cache_roundtrip_survives_bad_rename() {
     let meta = fits_inspector_lib::types::FrameMeta {
         path: frame.clone(), object: None, filter: None, exposure: None, hfr: None,
         median: Some(1234.0), sky_background: Some(1100.0), snr: None, star_count: None,
-        fwhm: None, eccentricity: None, star_trails: false, date_obs: None, width: 0, height: 0,
+        fwhm: None, eccentricity: None, eccentricity_contours: [None; 2], star_trails: false, date_obs: None, width: 0, height: 0,
         bayer_pattern: Default::default(), instrument: None,
         file_type: fits_inspector_lib::types::FileType::Fits, bitpix: 16, is_color: false,
     };

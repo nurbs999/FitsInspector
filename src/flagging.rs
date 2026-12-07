@@ -5,12 +5,14 @@
 //! - Baseline: frames with the same filter and exposure time, across all sessions
 //!   (see `docs/adr/0001-flag-baseline-across-sessions.md`; the grouping lives in [`baseline_key`]).
 //! - Robust statistics: median and σ = 1.4826 · MAD (with a small relative floor).
+//! - Elongation is the exception: it is judged on a fixed scale, independent of other frames
+//!   (see `docs/adr/0002-absolute-elongation-limits.md`).
 //! - One-sided: only the bad direction of each metric counts.
 //! - Levels: 🟡 Check (> 2σ) and 🔴 Likely bad (> 3.5σ, or two metrics > 2σ).
 //! - A user limit (set in the Analyze window) replaces the automatic rule for that filter and metric;
 //!   frames beyond it are Likely bad.
 use crate::{i18n::t, tf};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::types::{normalize_filter_name, FrameMeta};
@@ -22,6 +24,11 @@ pub const MIN_GROUP_SIZE: usize = 5;
 /// σ is never smaller than this fraction of the median, so a very uniform session
 /// does not flag frames over meaningless differences.
 const MIN_RELATIVE_SIGMA: f64 = 0.04;
+
+/// Fixed elongation limits (Check / Likely bad).
+/// shortcut: derived from five hand-rated frames, recalibrate once whole series have been rated.
+pub const ELONGATION_CHECK: f64 = 0.35;
+pub const ELONGATION_BAD: f64 = 0.48;
 
 // ─── Metrics ──────────────────────────────────────────────────────────────────
 
@@ -205,6 +212,24 @@ fn median_of(values: &mut [f64]) -> f64 {
     }
 }
 
+/// Picks the elongation of every frame: measured at the 5 % contour, or at the 10 % contour for a
+/// whole series (same [`baseline_key`]) in which no frame has enough stars for 5 %. The contours
+/// are never mixed within a series, because 10 % hides faint tails and reads lower.
+pub fn resolve_elongation(metas: &mut HashMap<PathBuf, FrameMeta>) {
+    let measurable: HashSet<BaselineKey> =
+        metas.values().filter(|m| m.eccentricity_contours[0].is_some()).map(baseline_key).collect();
+    for meta in metas.values_mut() {
+        let contour = if measurable.contains(&baseline_key(meta)) { 0 } else { 1 };
+        meta.eccentricity = meta.eccentricity_contours[contour];
+    }
+}
+
+/// Places an elongation on the σ scale of the other metrics, so that its fixed limits coincide with
+/// [`CHECK_SIGMA`] and [`LIKELY_BAD_SIGMA`].
+fn elongation_sigmas(v: f64) -> f64 {
+    CHECK_SIGMA + (v - ELONGATION_CHECK) / (ELONGATION_BAD - ELONGATION_CHECK) * (LIKELY_BAD_SIGMA - CHECK_SIGMA)
+}
+
 // ─── User limits ──────────────────────────────────────────────────────────────
 
 /// Limits the user dragged in the Analyze window, per filter and metric. A limit replaces the
@@ -264,9 +289,10 @@ impl FlagLevel {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deviation {
     pub metric: Metric,
-    pub value: f64,
+    /// `None`: too few stars to measure the elongation.
+    pub value: Option<f64>,
     pub median: f64,
-    /// Deviation in σ, in the bad direction (0 when no baseline exists).
+    /// Deviation in σ, in the bad direction (0 when no baseline exists). Elongation: equivalent on its fixed scale.
     pub sigmas: f64,
     pub level: FlagLevel,
     /// True when this deviation comes from a user limit rather than the automatic rule.
@@ -276,15 +302,25 @@ pub struct Deviation {
 impl Deviation {
     /// Signed relative difference to the median in percent (e.g. +42.0).
     pub fn percent(&self) -> f64 {
-        if self.median.abs() < 1e-12 {
-            0.0
-        } else {
-            (self.value - self.median) / self.median.abs() * 100.0
+        match self.value {
+            Some(v) if self.median.abs() >= 1e-12 => (v - self.median) / self.median.abs() * 100.0,
+            _ => 0.0,
         }
     }
 
-    /// e.g. "FWHM +42%"
+    /// The fixed limit this elongation is beyond.
+    pub fn fixed_limit(&self) -> f64 {
+        if self.level == FlagLevel::LikelyBad { ELONGATION_BAD } else { ELONGATION_CHECK }
+    }
+
+    /// e.g. "FWHM +42%" or "elongation 0.52"
     pub fn short_text(&self) -> String {
+        let Some(v) = self.value else {
+            return t("too few stars").to_string();
+        };
+        if self.metric == Metric::Eccentricity {
+            return format!("{} {}", self.metric.short(), self.metric.format(v));
+        }
         let pct = self.percent();
         let sign = if pct >= 0.0 { "+" } else { "−" };
         format!("{} {}{:.0}%", self.metric.short(), sign, pct.abs())
@@ -321,10 +357,15 @@ impl FrameFlag {
         let Some(d) = self.deviations.first() else {
             return String::new();
         };
+        let Some(v) = d.value else {
+            return t("too few stars to measure the elongation").to_string();
+        };
         let pct = d.percent().abs();
-        let dir = if d.value >= d.median { t("above") } else { t("below") };
+        let dir = if v >= d.median { t("above") } else { t("below") };
         if d.by_user_limit {
             tf!("{} beyond your limit", d.metric.label())
+        } else if d.metric == Metric::Eccentricity {
+            tf!("{} ({}, limit {})", d.metric.bad_meaning(), d.metric.format(v), d.metric.format(d.fixed_limit()))
         } else {
             tf!("{} ({} {}% {} median)", d.metric.bad_meaning(), d.metric.short(), format!("{:.0}", pct), dir)
         }
@@ -371,11 +412,30 @@ impl FlagReport {
             let mut worst_sigmas: f64 = 0.0;
 
             for metric in Metric::ALL {
-                let Some(v) = metric.value(meta) else { continue };
+                let fixed_scale = metric == Metric::Eccentricity;
+                let Some(v) = metric.value(meta) else {
+                    // No star count either: the frame could not be analysed at all.
+                    if fixed_scale && meta.star_count.is_some() {
+                        worst_sigmas = worst_sigmas.max(CHECK_SIGMA);
+                        deviations.push(Deviation {
+                            metric,
+                            value: None,
+                            median: 0.0,
+                            sigmas: CHECK_SIGMA,
+                            level: FlagLevel::Check,
+                            by_user_limit: false,
+                        });
+                    }
+                    continue;
+                };
                 let baseline = baselines.get(&(key.clone(), metric));
-                let sigmas = baseline.map(|b| b.badness(metric, v)).unwrap_or(0.0);
+                let sigmas = if fixed_scale {
+                    elongation_sigmas(v)
+                } else {
+                    baseline.map(|b| b.badness(metric, v)).unwrap_or(0.0)
+                };
                 let median = baseline.map(|b| b.median).unwrap_or(v);
-                let enough_data = baseline.map(|b| b.count >= MIN_GROUP_SIZE).unwrap_or(false);
+                let enough_data = fixed_scale || baseline.map(|b| b.count >= MIN_GROUP_SIZE).unwrap_or(false);
                 if enough_data {
                     worst_sigmas = worst_sigmas.max(sigmas);
                 }
@@ -389,6 +449,9 @@ impl FlagReport {
                         }
                     }
                     None if !enough_data => FlagLevel::None,
+                    None if fixed_scale && v >= ELONGATION_BAD => FlagLevel::LikelyBad,
+                    None if fixed_scale && v >= ELONGATION_CHECK => FlagLevel::Check,
+                    None if fixed_scale => FlagLevel::None,
                     // SNR is only an indirect alarm: alone it never makes a frame red.
                     None if sigmas > LIKELY_BAD_SIGMA && metric != Metric::Snr => FlagLevel::LikelyBad,
                     None if sigmas > CHECK_SIGMA => FlagLevel::Check,
@@ -398,7 +461,7 @@ impl FlagReport {
                 if level != FlagLevel::None {
                     deviations.push(Deviation {
                         metric,
-                        value: v,
+                        value: Some(v),
                         median,
                         sigmas,
                         level,
@@ -442,6 +505,16 @@ impl FlagReport {
             .filter(|((k, m), _)| k.filter == filter_key && *m == metric)
             .map(|(_, b)| *b)
             .max_by_key(|b| b.count)
+    }
+
+    /// The automatic Likely-bad limit of a filter (`None` while there are too few frames).
+    pub fn auto_limit(&self, filter_key: &str, metric: Metric) -> Option<f64> {
+        if metric == Metric::Eccentricity {
+            return Some(ELONGATION_BAD);
+        }
+        self.dominant_baseline(filter_key, metric)
+            .filter(|b| b.count >= MIN_GROUP_SIZE)
+            .map(|b| b.threshold(metric, LIKELY_BAD_SIGMA))
     }
 
     /// Re-keys a frame after an on-disk rename.

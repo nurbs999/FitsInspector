@@ -23,6 +23,7 @@ fn meta(path: &Path) -> FrameMeta {
         star_count: None,
         fwhm: None,
         eccentricity: None,
+        eccentricity_contours: [None; 2],
         star_trails: false,
         date_obs: None,
         width: 1,

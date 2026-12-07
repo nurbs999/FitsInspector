@@ -170,6 +170,7 @@ fn parse_xisf_meta(xml: &[u8], path: &Path) -> Result<FrameMeta> {
         star_count: None,
         fwhm: None,
         eccentricity: None,
+        eccentricity_contours: [None; 2],
         star_trails: false,
         date_obs,
         width,

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use egui::{pos2, vec2, Align2, Color32, Rect, Rounding, Sense, Shape, Stroke, Ui};
 
 use crate::decisions::Decision;
-use crate::flagging::{FlagLevel, Metric, LIKELY_BAD_SIGMA};
+use crate::flagging::{FlagLevel, Metric};
 use crate::state::{format_exposure, AppState};
 use crate::types::{filter_display_name, normalize_filter_name};
 use crate::ui::theme::{filter_tint, regular, semibold, Palette};
@@ -146,11 +146,7 @@ impl AnalyzeView {
         if let Some(v) = state.user_limits.get(filter, self.metric) {
             return Some((v, true));
         }
-        state
-            .flags
-            .dominant_baseline(filter, self.metric)
-            .filter(|b| b.count >= crate::flagging::MIN_GROUP_SIZE)
-            .map(|b| (b.threshold(self.metric, LIKELY_BAD_SIGMA), false))
+        state.flags.auto_limit(filter, self.metric).map(|v| (v, false))
     }
 
     fn chart(&mut self, ui: &mut Ui, p: &Palette, state: &AppState, height: f32, actions: &mut Vec<UiAction>) {
@@ -503,12 +499,7 @@ impl AnalyzeView {
                 ui.add_space(2.0);
                 for metric in Metric::SHOWN {
                     let user = state.user_limits.get(f, metric);
-                    let auto = state
-                        .flags
-                        .dominant_baseline(f, metric)
-                        .filter(|b| b.count >= crate::flagging::MIN_GROUP_SIZE)
-                        .map(|b| b.threshold(metric, LIKELY_BAD_SIGMA));
-                    let Some(v) = user.or(auto) else { continue };
+                    let Some(v) = user.or(state.flags.auto_limit(f, metric)) else { continue };
                     egui::Frame::none()
                         .fill(if self.metric == metric { p.accent_weak } else { p.surface2 })
                         .stroke(Stroke::new(1.0_f32, p.line))

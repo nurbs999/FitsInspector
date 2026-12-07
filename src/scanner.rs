@@ -10,19 +10,16 @@ use crate::stats_cache::StatsCache;
 use crate::types::{AppMsg, FileType, FrameMeta};
 
 /// Fill metrics missing from the header with values computed from the pixel data.
-/// Star analysis is skipped when the header already has all star metrics.
+/// The elongation always comes from the pixels.
 fn analyze_pixels(path: &Path, meta: &mut FrameMeta) {
-    let needs_stars = meta.hfr.is_none() || meta.star_count.is_none() || meta.fwhm.is_none()
-        || meta.eccentricity.is_none() || meta.snr.is_none();
-    if needs_stars {
-        if let Some(sq) = analyze_star_quality_from_path(path) {
-            if meta.hfr.is_none() { meta.hfr = sq.hfr; }
-            if meta.fwhm.is_none() { meta.fwhm = sq.fwhm; }
-            if meta.star_count.is_none() { meta.star_count = sq.star_count; }
-            if meta.eccentricity.is_none() { meta.eccentricity = sq.eccentricity; }
-            if meta.snr.is_none() { meta.snr = sq.snr; }
-            if !meta.star_trails { meta.star_trails = sq.star_trails; }
-        }
+    if let Some(sq) = analyze_star_quality_from_path(path) {
+        if meta.hfr.is_none() { meta.hfr = sq.hfr; }
+        if meta.fwhm.is_none() { meta.fwhm = sq.fwhm; }
+        if meta.star_count.is_none() { meta.star_count = sq.star_count; }
+        if meta.snr.is_none() { meta.snr = sq.snr; }
+        meta.eccentricity = sq.eccentricity;
+        meta.eccentricity_contours = [sq.eccentricity, sq.eccentricity_faint];
+        meta.star_trails = sq.star_trails;
     }
     if let Some((median, sky)) = estimate_background_from_path(path) {
         if meta.median.is_none() { meta.median = Some(median); }
